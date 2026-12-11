@@ -5,3 +5,5 @@ python-dotenv
 httpx
 faster-whisper
 av==18.1.1
+openai
+piper-tts

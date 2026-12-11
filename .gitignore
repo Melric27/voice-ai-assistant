@@ -52,3 +52,7 @@ logs/
 # Operating system files
 .DS_Store
 Thumbs.db
+
+# Downloaded neural voice models
+backend/voices/
+*.onnx

@@ -1,7 +1,6 @@
 
 from faster_whisper import WhisperModel
 
-# Load the model once when the service starts
 model = WhisperModel(
     "base",
     device="cpu",
@@ -12,7 +11,9 @@ model = WhisperModel(
 def transcribe_audio(audio_path: str):
     segments, info = model.transcribe(
         audio_path,
-        beam_size=5
+        beam_size=5,
+        language="hi",
+        task="transcribe"
     )
 
     transcription = " ".join(
@@ -25,3 +26,4 @@ def transcribe_audio(audio_path: str):
         "language": info.language,
         "language_probability": info.language_probability
     }
+
