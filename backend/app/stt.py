@@ -2,7 +2,7 @@
 from faster_whisper import WhisperModel
 
 model = WhisperModel(
-    "base",
+    "small",
     device="cpu",
     compute_type="int8"
 )
@@ -11,9 +11,9 @@ model = WhisperModel(
 def transcribe_audio(audio_path: str):
     segments, info = model.transcribe(
         audio_path,
-        beam_size=5,
-        language="hi",
-        task="transcribe"
+        language=None,
+        task="transcribe",
+        beam_size=5
     )
 
     transcription = " ".join(
@@ -26,4 +26,3 @@ def transcribe_audio(audio_path: str):
         "language": info.language,
         "language_probability": info.language_probability
     }
-
