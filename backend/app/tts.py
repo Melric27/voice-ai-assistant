@@ -4,21 +4,28 @@ from pathlib import Path
 from piper_tts import PiperVoice
 import re
 
-# Locate the voice model
+# Locate voice models
 BASE_DIR = Path(__file__).resolve().parent.parent
-VOICE_PATH = BASE_DIR / "voices" / "en_US-lessac-medium.onnx"
 
-# Load model once when the module is imported
-voice = PiperVoice.load(str(VOICE_PATH))
+ENGLISH_VOICE_PATH = BASE_DIR / "voices" / "en_US-lessac-medium.onnx"
+HINDI_VOICE_PATH = BASE_DIR / "voices" / "hi_IN-pratham-medium.onnx"
+
+# Load both models once
+english_voice = PiperVoice.load(str(ENGLISH_VOICE_PATH))
+hindi_voice = PiperVoice.load(str(HINDI_VOICE_PATH))
 
 
-def generate_speech(text: str, output_path: str):
+def generate_speech(text: str, output_path: str, language: str = "en"):
     text = clean_text_for_speech(text)
+
+    # Select voice based on response language
+    voice = hindi_voice if language == "hi" else english_voice
 
     with wave.open(output_path, "wb") as wav_file:
         voice.synthesize_wav(text, wav_file)
 
     return output_path
+
 
 def clean_text_for_speech(text: str):
     # Remove Markdown bold and italic markers

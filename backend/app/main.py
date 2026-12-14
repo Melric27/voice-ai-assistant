@@ -23,7 +23,11 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Transcription", "X-Assistant-Response"],
+    expose_headers=[
+    "X-Transcription",
+    "X-Assistant-Response",
+    "X-Conversation-Id"
+    ],
 )
 
 

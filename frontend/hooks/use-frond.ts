@@ -95,6 +95,7 @@ export function useFrond() {
   const exchangeId = useRef(0)
   const audioUrlRef = useRef<string | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
+  const conversationIdRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
 
   const speech = useRef({
@@ -173,7 +174,7 @@ export function useFrond() {
     const pa = playbackAudio.current
     if (pa.ctx) {
       if (pa.ctx.state === 'suspended') {
-        pa.ctx.resume().catch(() => {})
+        pa.ctx.resume().catch(() => { })
       }
       return
     }
@@ -194,7 +195,7 @@ export function useFrond() {
         attachedElement: audio,
       }
       if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {})
+        ctx.resume().catch(() => { })
       }
     } catch {
       // Fallback gracefully if MediaElementSource cannot be attached; audio still plays via <audio>.
@@ -214,7 +215,7 @@ export function useFrond() {
       audio.pause()
       try {
         audio.currentTime = 0
-      } catch {}
+      } catch { }
     }
     const s = speech.current
     s.playing = false
@@ -413,10 +414,10 @@ export function useFrond() {
       m.recorder.onerror = null
       try {
         m.recorder.stop()
-      } catch {}
+      } catch { }
     }
     m.stream?.getTracks().forEach((track) => track.stop())
-    m.ctx?.close().catch(() => {})
+    m.ctx?.close().catch(() => { })
     mic.current = {
       stream: null,
       recorder: null,
@@ -439,7 +440,13 @@ export function useFrond() {
       try {
         const formData = new FormData()
         const filename = filenameForMime(blob.type || 'audio/webm')
+
         formData.append('audio', blob, filename)
+
+        // Continue the existing conversation if an ID is available.
+        if (conversationIdRef.current) {
+          formData.append('conversation_id', conversationIdRef.current)
+        }
 
         const response = await fetch(`${API_BASE_URL}/api/voice/`, {
           method: 'POST',
@@ -452,12 +459,25 @@ export function useFrond() {
           try {
             const payload = (await response.json()) as { detail?: string }
             if (payload?.detail) detail = payload.detail
-          } catch {}
+          } catch { }
           throw new Error(detail)
         }
 
-        const transcription = decodeHeaderValue(response.headers.get('X-Transcription')).trim()
-        const assistantResponse = decodeHeaderValue(response.headers.get('X-Assistant-Response')).trim()
+        const transcription = decodeHeaderValue(
+          response.headers.get('X-Transcription')
+        ).trim()
+
+        const assistantResponse = decodeHeaderValue(
+          response.headers.get('X-Assistant-Response')
+        ).trim()
+
+        // Store the conversation ID returned by the backend.
+        const returnedConversationId = response.headers.get('X-Conversation-Id')
+
+        if (returnedConversationId) {
+          conversationIdRef.current = returnedConversationId
+        }
+
         const responseAudioBlob = await response.blob()
 
         if (!mountedRef.current || controller.signal.aborted) return
@@ -546,7 +566,7 @@ export function useFrond() {
         data = new Float32Array(analyser.fftSize)
       }
     } catch {
-      ctx?.close().catch(() => {})
+      ctx?.close().catch(() => { })
       ctx = null
       analyser = null
       data = null
@@ -558,7 +578,7 @@ export function useFrond() {
       recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
     } catch {
       stream.getTracks().forEach((track) => track.stop())
-      ctx?.close().catch(() => {})
+      ctx?.close().catch(() => { })
       setError('Failed to initialize audio recorder.')
       setPhase('idle')
       return
@@ -586,7 +606,7 @@ export function useFrond() {
       const recordedChunks = [...chunks]
 
       stream.getTracks().forEach((track) => track.stop())
-      ctx?.close().catch(() => {})
+      ctx?.close().catch(() => { })
       mic.current = {
         stream: null,
         recorder: null,
@@ -715,7 +735,7 @@ export function useFrond() {
         audio.load()
       }
       revokeCurrentAudioUrl()
-      playbackAudio.current.ctx?.close().catch(() => {})
+      playbackAudio.current.ctx?.close().catch(() => { })
     }
   }, [publishPlayback, releaseMicResources, revokeCurrentAudioUrl, stopListening, toggleListening])
 

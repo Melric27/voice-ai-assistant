@@ -40,20 +40,28 @@ IMPORTANT:
 - Do not switch languages unless the user requests it.
 """
 
-def generate_response(user_message: str):
+def generate_response(user_message: str, history: list = None):
+
+    messages = [
+        {
+            "role": "system",
+            "content": SYSTEM_PROMPT
+        }
+    ]
+
+    # Include previous conversation messages
+    if history:
+        messages.extend(history)
+
+    # Add the latest user message
+    messages.append({
+        "role": "user",
+        "content": user_message
+    })
 
     response = client.chat.completions.create(
         model=MODEL_NAME,
-        messages=[
-            {
-                "role": "system",
-                "content": SYSTEM_PROMPT
-            },
-            {
-                "role": "user",
-                "content": user_message
-            }
-        ],
+        messages=messages,
         max_tokens=300,
         temperature=0.7
     )
