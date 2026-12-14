@@ -5,6 +5,7 @@ from app.routes.chat import router as chat_router
 from app.routes.tts import router as tts_router
 from app.routes.voice import router as voice_router
 from fastapi.middleware.cors import CORSMiddleware
+from app.routes.conversations import router as conversations_router
 
 app = FastAPI(
     title="Voice AI Assistant",
@@ -35,6 +36,7 @@ app.include_router(stt_router)
 app.include_router(chat_router)
 app.include_router(tts_router)
 app.include_router(voice_router)
+app.include_router(conversations_router)
 
 @app.get("/")
 async def home():

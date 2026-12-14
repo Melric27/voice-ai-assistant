@@ -136,5 +136,74 @@ def get_conversation_history(conversation_id: str, limit: int = 20):
     ]
 
 
+# NEW: List all conversations, newest activity first
+def get_all_conversations():
+    with get_connection() as connection:
+        rows = connection.execute("""
+            SELECT
+                c.id,
+                c.created_at,
+                c.updated_at,
+                (
+                    SELECT m.content
+                    FROM messages m
+                    WHERE m.conversation_id = c.id
+                    ORDER BY m.id DESC
+                    LIMIT 1
+                ) AS last_message,
+                (
+                    SELECT COUNT(*)
+                    FROM messages m
+                    WHERE m.conversation_id = c.id
+                ) AS message_count
+            FROM conversations c
+            ORDER BY c.updated_at DESC
+        """).fetchall()
+
+    return [dict(row) for row in rows]
+
+
+# NEW: Retrieve one conversation with its complete message history
+def get_conversation_details(conversation_id: str):
+    with get_connection() as connection:
+        conversation = connection.execute(
+            """
+            SELECT id, created_at, updated_at
+            FROM conversations
+            WHERE id = ?
+            """,
+            (conversation_id,)
+        ).fetchone()
+
+        if conversation is None:
+            return None
+
+        messages = connection.execute(
+            """
+            SELECT id, role, content, created_at
+            FROM messages
+            WHERE conversation_id = ?
+            ORDER BY id ASC
+            """,
+            (conversation_id,)
+        ).fetchall()
+
+    return {
+        **dict(conversation),
+        "messages": [dict(message) for message in messages]
+    }
+
+
+# NEW: Delete a conversation and its messages
+def delete_conversation(conversation_id: str):
+    with get_connection() as connection:
+        cursor = connection.execute(
+            "DELETE FROM conversations WHERE id = ?",
+            (conversation_id,)
+        )
+
+        return cursor.rowcount > 0
+
+
 # Initialize database when this module is imported
 initialize_database()

@@ -6,6 +6,20 @@ import type { WaterSim } from '@/lib/frond/water-sim'
 
 export type Exchange = { id: number; said: string; reply: string | null }
 
+type StoredMessage = {
+  id: number
+  role: 'user' | 'assistant'
+  content: string
+  created_at: string
+}
+
+type ConversationDetails = {
+  id: string
+  messages: StoredMessage[]
+}
+
+const ACTIVE_CONVERSATION_KEY = 'frond_active_conversation_id'
+
 export type Playback = {
   visible: boolean
   elapsed: number
@@ -57,6 +71,43 @@ function decodeHeaderValue(value: string | null): string {
   }
 }
 
+function mapMessagesToExchanges(messages: StoredMessage[]): Exchange[] {
+  const result: Exchange[] = []
+  let pendingUser: StoredMessage | null = null
+
+  for (const message of messages) {
+    if (message.role === 'user') {
+      if (pendingUser) {
+        result.push({
+          id: pendingUser.id,
+          said: pendingUser.content,
+          reply: null,
+        })
+      }
+
+      pendingUser = message
+    } else if (message.role === 'assistant' && pendingUser) {
+      result.push({
+        id: pendingUser.id,
+        said: pendingUser.content,
+        reply: message.content,
+      })
+
+      pendingUser = null
+    }
+  }
+
+  if (pendingUser) {
+    result.push({
+      id: pendingUser.id,
+      said: pendingUser.content,
+      reply: null,
+    })
+  }
+
+  return result
+}
+
 function getAudioContextCtor(): typeof AudioContext | undefined {
   if (typeof window === 'undefined') return undefined
   return (
@@ -85,6 +136,8 @@ export function useFrond() {
   const [promptOverride, setPromptOverride] = useState<string | null>(null)
   const [liveText, setLiveText] = useState('')
   const [exchanges, setExchanges] = useState<Exchange[]>([])
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
+  const [isRestoringConversation, setIsRestoringConversation] = useState(true)
   const [playback, setPlayback] = useState<Playback>(INITIAL_PLAYBACK)
   const [error, setError] = useState<string | null>(null)
 
@@ -139,7 +192,89 @@ export function useFrond() {
     data: null,
     attachedElement: null,
   })
+  useEffect(() => {
+    let cancelled = false
 
+    const restoreConversation = async () => {
+      let savedConversationId: string | null = null
+
+      try {
+        savedConversationId = window.localStorage.getItem(
+          ACTIVE_CONVERSATION_KEY
+        )
+      } catch {
+        // Browser storage may be unavailable.
+      }
+
+      if (!savedConversationId) {
+        setIsRestoringConversation(false)
+        return
+      }
+
+      conversationIdRef.current = savedConversationId
+      setActiveConversationId(savedConversationId)
+
+      try {
+        const response = await fetch(
+          `${API_BASE_URL}/api/conversations/${encodeURIComponent(savedConversationId)}`
+        )
+
+        if (cancelled) return
+
+        if (response.status === 404) {
+          conversationIdRef.current = null
+          setActiveConversationId(null)
+          setExchanges([])
+
+          try {
+            window.localStorage.removeItem(ACTIVE_CONVERSATION_KEY)
+          } catch {
+            // Ignore storage errors.
+          }
+
+          return
+        }
+
+        if (!response.ok) {
+          throw new Error(
+            `Could not restore conversation. Server returned ${response.status}.`
+          )
+        }
+
+        const conversation = (await response.json()) as ConversationDetails
+
+        if (cancelled) return
+
+        setExchanges(mapMessagesToExchanges(conversation.messages))
+
+        // Keep newly created frontend exchange IDs above restored message IDs.
+        const highestMessageId = conversation.messages.reduce(
+          (highest, message) => Math.max(highest, message.id),
+          0
+        )
+
+        exchangeId.current = Math.max(exchangeId.current, highestMessageId)
+      } catch (err) {
+        if (cancelled) return
+
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Failed to restore your previous conversation.'
+        )
+      } finally {
+        if (!cancelled) {
+          setIsRestoringConversation(false)
+        }
+      }
+    }
+
+    void restoreConversation()
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
   const setPhase = useCallback((next: Phase, override: string | null = null) => {
     phaseRef.current = next
     setPhaseState(next)
@@ -476,6 +611,16 @@ export function useFrond() {
 
         if (returnedConversationId) {
           conversationIdRef.current = returnedConversationId
+          setActiveConversationId(returnedConversationId)
+
+          try {
+            window.localStorage.setItem(
+              ACTIVE_CONVERSATION_KEY,
+              returnedConversationId
+            )
+          } catch {
+            // Conversation still works for this session if storage is unavailable.
+          }
         }
 
         const responseAudioBlob = await response.blob()
@@ -485,9 +630,8 @@ export function useFrond() {
         if (!responseAudioBlob || responseAudioBlob.size === 0) {
           throw new Error('Received empty audio from the voice assistant.')
         }
-
         setExchanges((prev) => [
-          ...prev.slice(-2),
+          ...prev,
           {
             id: pendingId,
             said: transcription || '(Voice message)',
@@ -516,6 +660,8 @@ export function useFrond() {
   )
 
   const startListening = useCallback(async () => {
+    if (isRestoringConversation) return
+
     setError(null)
     stopSpeech()
     if (audioRef.current) {
@@ -636,8 +782,14 @@ export function useFrond() {
       setError('Could not start audio recording.')
       setPhase('idle')
     }
-  }, [ensurePlaybackAnalyser, releaseMicResources, sendAudioToBackend, setPhase, stopSpeech])
-
+  }, [
+    ensurePlaybackAnalyser,
+    releaseMicResources,
+    sendAudioToBackend,
+    setPhase,
+    stopSpeech,
+    isRestoringConversation,
+  ])
   const stopListening = useCallback(() => {
     if (phaseRef.current !== 'listening') return
     const m = mic.current
@@ -744,6 +896,8 @@ export function useFrond() {
     promptOverride,
     liveText,
     exchanges,
+    activeConversationId,
+    isRestoringConversation,
     playback,
     error,
     clearError,
