@@ -6,6 +6,18 @@ import type { WaterSim } from '@/lib/frond/water-sim'
 
 export type Exchange = { id: number; said: string; reply: string | null }
 
+export type ConversationSummary = {
+  id: string
+  created_at: string
+  updated_at: string
+  last_message: string | null
+  message_count: number
+}
+
+type ConversationListResponse = {
+  conversations: ConversationSummary[]
+}
+
 type StoredMessage = {
   id: number
   role: 'user' | 'assistant'
@@ -136,6 +148,9 @@ export function useFrond() {
   const [promptOverride, setPromptOverride] = useState<string | null>(null)
   const [liveText, setLiveText] = useState('')
   const [exchanges, setExchanges] = useState<Exchange[]>([])
+  const [conversations, setConversations] = useState<ConversationSummary[]>([])
+  const [isLoadingConversations, setIsLoadingConversations] = useState(false)
+  const [isSwitchingConversation, setIsSwitchingConversation] = useState(false)
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
   const [isRestoringConversation, setIsRestoringConversation] = useState(true)
   const [playback, setPlayback] = useState<Playback>(INITIAL_PLAYBACK)
@@ -148,7 +163,14 @@ export function useFrond() {
   const exchangeId = useRef(0)
   const audioUrlRef = useRef<string | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
+  const listAbortControllerRef = useRef<AbortController | null>(null)
+  const switchAbortControllerRef = useRef<AbortController | null>(null)
   const conversationIdRef = useRef<string | null>(null)
+  const voiceSessionTokenRef = useRef(0)
+  const micRequestIdRef = useRef(0)
+  const listRequestIdRef = useRef(0)
+  const switchRequestIdRef = useRef(0)
+  const conversationChangeTokenRef = useRef(0)
   const mountedRef = useRef(true)
 
   const speech = useRef({
@@ -194,6 +216,7 @@ export function useFrond() {
   })
   useEffect(() => {
     let cancelled = false
+    const changeToken = conversationChangeTokenRef.current
 
     const restoreConversation = async () => {
       let savedConversationId: string | null = null
@@ -207,9 +230,13 @@ export function useFrond() {
       }
 
       if (!savedConversationId) {
-        setIsRestoringConversation(false)
+        if (!cancelled && changeToken === conversationChangeTokenRef.current) {
+          setIsRestoringConversation(false)
+        }
         return
       }
+
+      if (cancelled || changeToken !== conversationChangeTokenRef.current) return
 
       conversationIdRef.current = savedConversationId
       setActiveConversationId(savedConversationId)
@@ -219,7 +246,7 @@ export function useFrond() {
           `${API_BASE_URL}/api/conversations/${encodeURIComponent(savedConversationId)}`
         )
 
-        if (cancelled) return
+        if (cancelled || changeToken !== conversationChangeTokenRef.current) return
 
         if (response.status === 404) {
           conversationIdRef.current = null
@@ -243,7 +270,7 @@ export function useFrond() {
 
         const conversation = (await response.json()) as ConversationDetails
 
-        if (cancelled) return
+        if (cancelled || changeToken !== conversationChangeTokenRef.current) return
 
         setExchanges(mapMessagesToExchanges(conversation.messages))
 
@@ -255,7 +282,7 @@ export function useFrond() {
 
         exchangeId.current = Math.max(exchangeId.current, highestMessageId)
       } catch (err) {
-        if (cancelled) return
+        if (cancelled || changeToken !== conversationChangeTokenRef.current) return
 
         setError(
           err instanceof Error
@@ -263,7 +290,7 @@ export function useFrond() {
             : 'Failed to restore your previous conversation.'
         )
       } finally {
-        if (!cancelled) {
+        if (!cancelled && changeToken === conversationChangeTokenRef.current) {
           setIsRestoringConversation(false)
         }
       }
@@ -361,6 +388,28 @@ export function useFrond() {
       publishPlayback()
     }
   }, [publishPlayback])
+
+  const clearPlaybackState = useCallback(() => {
+    const audio = audioRef.current
+    if (audio) {
+      audio.pause()
+    }
+    revokeCurrentAudioUrl()
+    if (audio) {
+      audio.removeAttribute('src')
+      audio.load()
+    }
+    speech.current = {
+      text: '',
+      words: 0,
+      duration: 0,
+      elapsed: 0,
+      playing: false,
+      done: true,
+      publishedKey: '',
+    }
+    setPlayback(INITIAL_PLAYBACK)
+  }, [revokeCurrentAudioUrl])
 
   const startAudioPlayback = useCallback(
     async (text: string, audioBlob: Blob) => {
@@ -541,7 +590,7 @@ export function useFrond() {
 
   /* ---------- Microphone & Voice API ---------- */
 
-  const releaseMicResources = useCallback(() => {
+  const releaseMicResources = useCallback((preserveCancelled = false) => {
     const m = mic.current
     if (m.recorder && m.recorder.state !== 'inactive') {
       m.recorder.onstop = null
@@ -560,15 +609,234 @@ export function useFrond() {
       ctx: null,
       analyser: null,
       data: null,
-      cancelled: false,
+      cancelled: preserveCancelled ? m.cancelled : false,
     }
   }, [])
+
+  const cancelOngoingVoiceActivity = useCallback(() => {
+    voiceSessionTokenRef.current += 1
+    micRequestIdRef.current += 1
+    mic.current.cancelled = true
+    releaseMicResources(true)
+    abortControllerRef.current?.abort()
+    abortControllerRef.current = null
+    clearPlaybackState()
+    setLiveText('')
+    setPhase('idle')
+  }, [clearPlaybackState, releaseMicResources, setPhase])
+
+  const fetchConversations = useCallback(async () => {
+    listAbortControllerRef.current?.abort()
+    const controller = new AbortController()
+    listAbortControllerRef.current = controller
+    const requestId = ++listRequestIdRef.current
+
+    setIsLoadingConversations(true)
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/conversations/`, {
+        signal: controller.signal,
+      })
+
+      if (!response.ok) {
+        let detail = `Failed to load conversations. Server returned ${response.status}.`
+        try {
+          const payload = (await response.json()) as { detail?: string }
+          if (payload?.detail) detail = payload.detail
+        } catch { }
+        throw new Error(detail)
+      }
+
+      const data = (await response.json()) as Partial<ConversationListResponse>
+
+      if (!mountedRef.current || controller.signal.aborted || requestId !== listRequestIdRef.current) {
+        return
+      }
+
+      setConversations(Array.isArray(data.conversations) ? data.conversations : [])
+    } catch (err) {
+      if (!mountedRef.current || (err instanceof DOMException && err.name === 'AbortError')) {
+        return
+      }
+      if (requestId !== listRequestIdRef.current) return
+      const message =
+        err instanceof TypeError
+          ? 'Unable to load conversation history. Please ensure FastAPI is running.'
+          : err instanceof Error
+            ? err.message
+            : 'Failed to load conversations.'
+      setError(message)
+    } finally {
+      if (mountedRef.current && requestId === listRequestIdRef.current) {
+        setIsLoadingConversations(false)
+      }
+      if (listAbortControllerRef.current === controller) {
+        listAbortControllerRef.current = null
+      }
+    }
+  }, [])
+
+  const startNewConversation = useCallback(() => {
+    conversationChangeTokenRef.current += 1
+    switchRequestIdRef.current += 1
+    switchAbortControllerRef.current?.abort()
+    switchAbortControllerRef.current = null
+
+    setIsSwitchingConversation(false)
+    setIsRestoringConversation(false)
+    cancelOngoingVoiceActivity()
+
+    setExchanges([])
+    conversationIdRef.current = null
+    setActiveConversationId(null)
+
+    try {
+      window.localStorage.removeItem(ACTIVE_CONVERSATION_KEY)
+    } catch {
+      // Ignore storage errors.
+    }
+
+    setError(null)
+  }, [cancelOngoingVoiceActivity])
+
+  const switchConversation = useCallback(
+    async (conversationId: string) => {
+      conversationChangeTokenRef.current += 1
+      switchAbortControllerRef.current?.abort()
+      const controller = new AbortController()
+      switchAbortControllerRef.current = controller
+      const requestId = ++switchRequestIdRef.current
+
+      setIsRestoringConversation(false)
+      setIsSwitchingConversation(true)
+      cancelOngoingVoiceActivity()
+      setError(null)
+
+      try {
+        const response = await fetch(
+          `${API_BASE_URL}/api/conversations/${encodeURIComponent(conversationId)}`,
+          { signal: controller.signal }
+        )
+
+        if (!mountedRef.current || controller.signal.aborted || requestId !== switchRequestIdRef.current) {
+          return
+        }
+
+        if (response.status === 404) {
+          void fetchConversations()
+          throw new Error('Conversation not found.')
+        }
+
+        if (!response.ok) {
+          let detail = `Could not load conversation. Server returned ${response.status}.`
+          try {
+            const payload = (await response.json()) as { detail?: string }
+            if (payload?.detail) detail = payload.detail
+          } catch { }
+          throw new Error(detail)
+        }
+
+        const conversation = (await response.json()) as ConversationDetails
+
+        if (!mountedRef.current || controller.signal.aborted || requestId !== switchRequestIdRef.current) {
+          return
+        }
+
+        const resolvedId = conversation.id || conversationId
+        conversationIdRef.current = resolvedId
+        setActiveConversationId(resolvedId)
+
+        try {
+          window.localStorage.setItem(ACTIVE_CONVERSATION_KEY, resolvedId)
+        } catch {
+          // Conversation still works for this session if storage is unavailable.
+        }
+
+        const restoredExchanges = mapMessagesToExchanges(conversation.messages)
+        setExchanges(restoredExchanges)
+
+        const highestMessageId = conversation.messages.reduce(
+          (highest, message) => Math.max(highest, message.id),
+          0
+        )
+        exchangeId.current = Math.max(exchangeId.current, highestMessageId)
+      } catch (err) {
+        if (!mountedRef.current || (err instanceof DOMException && err.name === 'AbortError')) {
+          return
+        }
+        if (requestId !== switchRequestIdRef.current) return
+        const message =
+          err instanceof TypeError
+            ? 'Unable to reach the server while switching conversations.'
+            : err instanceof Error
+              ? err.message
+              : 'Failed to switch conversation.'
+        setError(message)
+      } finally {
+        if (mountedRef.current && requestId === switchRequestIdRef.current) {
+          setIsSwitchingConversation(false)
+        }
+        if (switchAbortControllerRef.current === controller) {
+          switchAbortControllerRef.current = null
+        }
+      }
+    },
+    [cancelOngoingVoiceActivity, fetchConversations],
+  )
+
+  const deleteConversation = useCallback(
+    async (conversationId: string) => {
+      try {
+        const response = await fetch(
+          `${API_BASE_URL}/api/conversations/${encodeURIComponent(conversationId)}`,
+          { method: 'DELETE' }
+        )
+
+        if (!mountedRef.current) return
+
+        if (response.status === 404) {
+          if (conversationIdRef.current === conversationId) {
+            startNewConversation()
+          }
+          setError('Conversation not found.')
+          void fetchConversations()
+          return
+        }
+
+        if (!response.ok) {
+          let detail = `Failed to delete conversation. Server returned ${response.status}.`
+          try {
+            const payload = (await response.json()) as { detail?: string }
+            if (payload?.detail) detail = payload.detail
+          } catch { }
+          throw new Error(detail)
+        }
+
+        if (conversationIdRef.current === conversationId) {
+          startNewConversation()
+        }
+
+        await fetchConversations()
+      } catch (err) {
+        if (!mountedRef.current) return
+        const message =
+          err instanceof TypeError
+            ? 'Unable to delete conversation. Please ensure FastAPI is running.'
+            : err instanceof Error
+              ? err.message
+              : 'Failed to delete conversation.'
+        setError(message)
+      }
+    },
+    [fetchConversations, startNewConversation],
+  )
 
   const sendAudioToBackend = useCallback(
     async (blob: Blob) => {
       abortControllerRef.current?.abort()
       const controller = new AbortController()
       abortControllerRef.current = controller
+      const sessionToken = voiceSessionTokenRef.current
 
       const pendingId = ++exchangeId.current
 
@@ -589,6 +857,10 @@ export function useFrond() {
           signal: controller.signal,
         })
 
+        if (!mountedRef.current || controller.signal.aborted || sessionToken !== voiceSessionTokenRef.current) {
+          return
+        }
+
         if (!response.ok) {
           let detail = `Server returned status ${response.status}.`
           try {
@@ -606,9 +878,19 @@ export function useFrond() {
           response.headers.get('X-Assistant-Response')
         ).trim()
 
-        // Store the conversation ID returned by the backend.
         const returnedConversationId = response.headers.get('X-Conversation-Id')
 
+        const responseAudioBlob = await response.blob()
+
+        if (!mountedRef.current || controller.signal.aborted || sessionToken !== voiceSessionTokenRef.current) {
+          return
+        }
+
+        if (!responseAudioBlob || responseAudioBlob.size === 0) {
+          throw new Error('Received empty audio from the voice assistant.')
+        }
+
+        // Commit returned conversation ID and exchange only after validating request currency.
         if (returnedConversationId) {
           conversationIdRef.current = returnedConversationId
           setActiveConversationId(returnedConversationId)
@@ -623,13 +905,6 @@ export function useFrond() {
           }
         }
 
-        const responseAudioBlob = await response.blob()
-
-        if (!mountedRef.current || controller.signal.aborted) return
-
-        if (!responseAudioBlob || responseAudioBlob.size === 0) {
-          throw new Error('Received empty audio from the voice assistant.')
-        }
         setExchanges((prev) => [
           ...prev,
           {
@@ -639,9 +914,17 @@ export function useFrond() {
           },
         ])
 
+        void fetchConversations()
+
         await startAudioPlayback(assistantResponse, responseAudioBlob)
       } catch (err) {
-        if (!mountedRef.current || (err instanceof DOMException && err.name === 'AbortError')) return
+        if (
+          !mountedRef.current ||
+          sessionToken !== voiceSessionTokenRef.current ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          return
+        }
         const message =
           err instanceof TypeError
             ? 'Unable to reach the voice backend. Please ensure FastAPI is running.'
@@ -656,11 +939,11 @@ export function useFrond() {
         }
       }
     },
-    [setPhase, startAudioPlayback],
+    [fetchConversations, setPhase, startAudioPlayback],
   )
 
   const startListening = useCallback(async () => {
-    if (isRestoringConversation) return
+    if (isRestoringConversation || isSwitchingConversation) return
 
     setError(null)
     stopSpeech()
@@ -679,6 +962,7 @@ export function useFrond() {
       return
     }
 
+    const micRequestId = ++micRequestIdRef.current
     mic.current.cancelled = false
     setPhase('listening')
     waterRef.current?.droplet()
@@ -687,13 +971,18 @@ export function useFrond() {
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true })
     } catch (err) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || micRequestId !== micRequestIdRef.current || mic.current.cancelled) return
       setError(describeMicError(err))
       setPhase('idle')
       return
     }
 
-    if (!mountedRef.current || phaseRef.current !== 'listening' || mic.current.cancelled) {
+    if (
+      !mountedRef.current ||
+      micRequestId !== micRequestIdRef.current ||
+      phaseRef.current !== 'listening' ||
+      mic.current.cancelled
+    ) {
       stream.getTracks().forEach((track) => track.stop())
       return
     }
@@ -789,13 +1078,15 @@ export function useFrond() {
     setPhase,
     stopSpeech,
     isRestoringConversation,
+    isSwitchingConversation,
   ])
   const stopListening = useCallback(() => {
     if (phaseRef.current !== 'listening') return
     const m = mic.current
     if (!m.recorder || m.recorder.state === 'inactive') {
+      micRequestIdRef.current += 1
       m.cancelled = true
-      releaseMicResources()
+      releaseMicResources(true)
       setPhase('idle')
       return
     }
@@ -877,9 +1168,12 @@ export function useFrond() {
       mountedRef.current = false
       cancelAnimationFrame(raf)
       window.removeEventListener('keydown', onKey)
+      micRequestIdRef.current += 1
       mic.current.cancelled = true
-      releaseMicResources()
+      releaseMicResources(true)
       abortControllerRef.current?.abort()
+      listAbortControllerRef.current?.abort()
+      switchAbortControllerRef.current?.abort()
       const audio = audioRef.current
       if (audio) {
         audio.pause()
@@ -891,11 +1185,18 @@ export function useFrond() {
     }
   }, [publishPlayback, releaseMicResources, revokeCurrentAudioUrl, stopListening, toggleListening])
 
+  useEffect(() => {
+    void fetchConversations()
+  }, [fetchConversations])
+
   return {
     phase,
     promptOverride,
     liveText,
     exchanges,
+    conversations,
+    isLoadingConversations,
+    isSwitchingConversation,
     activeConversationId,
     isRestoringConversation,
     playback,
@@ -908,5 +1209,9 @@ export function useFrond() {
     stopListening,
     toggleSpeech,
     replaySpeech,
+    fetchConversations,
+    switchConversation,
+    startNewConversation,
+    deleteConversation,
   }
 }
