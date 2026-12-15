@@ -18,7 +18,7 @@
 
 ## Architecture
 
-![Frond Architecture](temp/frond.png)
+![Frond Architecture](sys_architecture-img/frond.png)
 
 ### End-to-End Pipeline
 
@@ -169,7 +169,7 @@ voice-ai-assistant/
 │   ├── next.config.mjs                # Next.js configuration
 │   ├── package.json                   # Node dependencies & scripts
 │   └── package-lock.json              # Locked npm dependencies
-├── temp/
+├── sys_architecture-img/
 │   └── frond.png                      # System architecture diagram
 ├── .gitignore
 └── README.md
