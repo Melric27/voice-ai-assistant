@@ -336,29 +336,6 @@ Interactive Swagger documentation is available at **`http://localhost:8001/docs`
 
 ---
 
-## Future Improvements
-
-- GPU acceleration or quantized/distilled local models to reduce LLM response latency.
-- Streaming STT, LLM token generation, and chunked TTS playback to lower time-to-first-audio.
-- Typed text-message input wired to `POST /api/chat/` alongside voice input.
-- Optional cross-conversation long-term user memory with user controls.
-- Authentication and per-user data isolation for multi-user deployments.
-
----
-
-## Security Considerations
-
-Never commit sensitive or machine-specific artifacts to version control:
-- `.env` files and `GROQ_API_KEY` or other credentials (always share `.env.example` with placeholders only)
-- Python virtual environments (`venv/`, `.venv/`)
-- `node_modules/` and `.next/` build artifacts
-- Personal SQLite conversation databases (`backend/data/conversations.db`)
-- Large downloaded model weights (`backend/voices/*.onnx`, Hugging Face / Whisper caches)
-
-Check `.gitignore` before committing: `.env`, `.env.*` (except `!.env.example`), `venv/`, `node_modules/`, `backend/voices/`, and `*.onnx` are already ignored, while `backend/data/` / `*.db` should also remain untracked when pushing to a public repository.
-
----
-
 ## Acknowledgements
 
 - [Faster-Whisper](https://github.com/SYSTRAN/faster-whisper) (CTranslate2 implementation of OpenAI Whisper)
