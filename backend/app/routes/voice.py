@@ -2,6 +2,9 @@
 import os
 import tempfile
 import traceback
+import time
+import logging
+
 from pathlib import Path
 from urllib.parse import quote
 
@@ -31,6 +34,8 @@ router = APIRouter(
     tags=["Voice Assistant"]
 )
 
+logger = logging.getLogger(__name__)
+
 
 @router.post("/")
 async def voice_assistant(
@@ -38,11 +43,24 @@ async def voice_assistant(
     conversation_id: str | None = Form(None)
 ):
 
+    # Overall request timer
+    request_start = time.perf_counter()
+
+    # Individual stage timings
+    timings = {}
+
     audio_path = None
     output_path = None
 
     try:
+        # Read uploaded audio
+        stage_start = time.perf_counter()
+
         audio_data = await audio.read()
+
+        timings["Audio Upload/Read"] = (
+            time.perf_counter() - stage_start
+        )
 
         if not audio_data:
             raise HTTPException(
@@ -68,8 +86,12 @@ async def voice_assistant(
             audio_path = temp_audio.name
 
         # Speech-to-Text
+        stage_start = time.perf_counter()
+
         transcription = transcribe_audio(audio_path)
         user_text = transcription["text"]
+
+        timings["STT"] = time.perf_counter() - stage_start
 
         if not user_text.strip():
             raise HTTPException(
@@ -77,7 +99,9 @@ async def voice_assistant(
                 detail="Could not understand the audio."
             )
 
-        # Create or validate conversation
+        # Create or validate conversation and retrieve history
+        stage_start = time.perf_counter()
+
         if conversation_id is None:
             conversation_id = create_conversation()
 
@@ -87,16 +111,25 @@ async def voice_assistant(
                 detail="Conversation not found."
             )
 
-        # Retrieve previous conversation history
         history = get_conversation_history(conversation_id)
 
-        # Generate contextual LLM response
+        timings["Conversation/History"] = (
+            time.perf_counter() - stage_start
+        )
+
+        # LLM generation
+        stage_start = time.perf_counter()
+
         assistant_text = generate_response(
             user_text,
             history=history
         )
 
+        timings["LLM"] = time.perf_counter() - stage_start
+
         # Save both messages
+        stage_start = time.perf_counter()
+
         save_message(
             conversation_id,
             "user",
@@ -109,6 +142,10 @@ async def voice_assistant(
             assistant_text
         )
 
+        timings["Database Save"] = (
+            time.perf_counter() - stage_start
+        )
+
         # Text-to-Speech
         with tempfile.NamedTemporaryFile(
             suffix=".wav",
@@ -116,11 +153,15 @@ async def voice_assistant(
         ) as temp_output:
             output_path = temp_output.name
 
+        stage_start = time.perf_counter()
+
         generate_speech(
             assistant_text,
             output_path,
             language=transcription["language"]
         )
+
+        timings["TTS"] = time.perf_counter() - stage_start
 
         # Prepare response metadata
         headers = {
@@ -135,11 +176,11 @@ async def voice_assistant(
         os.remove(audio_path)
         audio_path = None
 
-        # Return WAV audio
+        # Prepare WAV response
         response_path = output_path
         output_path = None
 
-        return FileResponse(
+        response = FileResponse(
             path=response_path,
             media_type="audio/wav",
             filename="assistant_response.wav",
@@ -149,6 +190,24 @@ async def voice_assistant(
                 response_path
             )
         )
+
+        # Total backend processing time
+        timings["Backend Total"] = (
+            time.perf_counter() - request_start
+        )
+
+        # Print performance report
+        print(    
+        "\n========== FROND PERFORMANCE ==========",
+            flush=True
+    )
+
+        for name, duration in timings.items():
+            print(f"{name:<25} {duration:.3f} seconds", flush= True)
+
+        print("========================================\n", flush=True)
+
+        return response
 
     except HTTPException:
         raise
